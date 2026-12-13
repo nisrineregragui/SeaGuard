@@ -71,3 +71,25 @@ FEATURE_SCHEMA_HASH = hashlib.md5(
 ).hexdigest()
 
 assert len(ALL_FEATURES) == 41
+
+
+MASKABLE_FEATURES = [
+    "speed_raw",
+    "course_change",
+    "acceleration",
+    "turn_rate",
+    "jerk",
+    "delta_x_nm",
+    "delta_y_nm",
+    "turn_rate_speed_ratio",
+    "wind_speed",
+    "visibility",
+    "headwind_component",
+]
+
+MASKABLE_INDICES = [
+    FEATURE_INDEX[name]
+    for name in MASKABLE_FEATURES
+]
+
+assert len(MASKABLE_INDICES) == 11
