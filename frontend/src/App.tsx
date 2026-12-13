@@ -6,6 +6,7 @@ import type {
   Feature,
   FeatureCollection,
   LineString,
+  Point,
 } from 'geojson'
 
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
@@ -19,6 +20,7 @@ import { getPointDetection } from './detectionEngine'
 import type { DetectionData } from './detectionEngine'
 
 import AlertPanel from './AlertPanel'
+import TrafficPanel from './TrafficPanel'
 import VesselPanel from './VesselPanel'
 import VesselFilterPanel from './VesselFilterPanel'
 import { filterVessels, DEFAULT_FILTERS } from './vesselFilters'
@@ -30,6 +32,18 @@ maplibregl.setWorkerUrl(workerUrl)
 
 const START = 1575950400
 const END = 1575964800
+
+type Basemap = 'dark' | 'light' | 'satellite'
+
+const BASEMAPS: Record<Basemap, string | maplibregl.StyleSpecification> = {
+  dark: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+  light: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+  satellite: {
+    version: 8,
+    sources: { imagery: { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19, attribution: 'Imagery © Esri and its contributors' } },
+    layers: [{ id: 'imagery', type: 'raster', source: 'imagery' }],
+  },
+}
 
 type ReplayMode = 'historical' | 'simulation'
 
@@ -63,7 +77,20 @@ function ReplayDashboard({ mode, onModeChange }: {
   const [error, setError] = useState('')
   const [selectedVesselId, setSelectedVesselId] = useState<string | null>(null)
 
+  const [trafficOpen, setTrafficOpen] = useState(false)
   const [following, setFollowing] = useState(false)
+  const [basemap, setBasemap] = useState<Basemap>('dark')
+  const [styleRevision, setStyleRevision] = useState(0)
+  const [styleLoading, setStyleLoading] = useState(false)
+
+  function changeBasemap(next: Basemap) {
+    if (!map.current || next === basemap || styleLoading) return
+    setStyleLoading(true)
+    setBasemap(next)
+    map.current.setStyle(BASEMAPS[next], { diff: false })
+  }
+
+  const [heatmapEnabled, setHeatmapEnabled] = useState(false)
 
   const [filters, setFilters] = useState<VesselFilters>({ ...DEFAULT_FILTERS })
 
@@ -96,6 +123,7 @@ function ReplayDashboard({ mode, onModeChange }: {
     clock.pause()
     setFilters({ ...DEFAULT_FILTERS })
     setFollowing(false)
+    setTrafficOpen(false)
     setSelectedVesselId(alert.vesselId)
 
     const marker = markers.current.get(alert.vesselId)
@@ -148,6 +176,11 @@ function ReplayDashboard({ mode, onModeChange }: {
       new maplibregl.ScaleControl(),
       'bottom-left'
     )
+
+    instance.on('style.load', () => {
+      setStyleRevision(value => value + 1)
+      setStyleLoading(false)
+    })
 
     instance.on('load', () => {
       setMapReady(true)
@@ -271,7 +304,7 @@ function ReplayDashboard({ mode, onModeChange }: {
   // ==========================================
 
   useEffect(() => {
-    if (!mapReady || !map.current || !replayData) return
+    if (!mapReady || styleLoading || !map.current || !replayData) return
 
     const instance = map.current
 
@@ -382,7 +415,78 @@ function ReplayDashboard({ mode, onModeChange }: {
     clock.timestamp,
     visibleStates,
     filtersActive,
+    styleRevision,
+    styleLoading,
   ])
+
+  // Index detections once; each observation enters the heatmap only
+  // when its physical alert or completed AI window becomes available.
+  const heatmapPoints = useMemo(() => {
+    if (!heatmapEnabled || !replayData || !detectionData) return []
+    const physical = new Set(detectionData.physical_results
+      .filter(r => r.physical_anomaly)
+      .map(r => JSON.stringify([r.vessel_id, r.trip_id, r.timestamp])))
+    const windows = new Map<string, typeof detectionData.ai_windows>()
+    for (const w of detectionData.ai_windows) {
+      if (!w.ai_anomaly) continue
+      const key = JSON.stringify([w.vessel_id, w.trip_id])
+      const group = windows.get(key) ?? []
+      group.push(w)
+      windows.set(key, group)
+    }
+    const result: { availableAt: number; feature: Feature<Point> }[] = []
+    for (const trajectory of replayData.trajectories) {
+      const group = windows.get(JSON.stringify([trajectory.vessel_id, trajectory.trip_id])) ?? []
+      for (const point of trajectory.points) {
+        if (!Number.isFinite(point.longitude) || !Number.isFinite(point.latitude)) continue
+        const key = JSON.stringify([trajectory.vessel_id, trajectory.trip_id, point.timestamp])
+        let availableAt = physical.has(key) ? point.timestamp : Infinity
+        for (const w of group) {
+          if (point.timestamp >= w.start_timestamp && point.timestamp <= w.end_timestamp) {
+            availableAt = Math.min(availableAt, Math.max(point.timestamp, w.available_at))
+          }
+        }
+        if (Number.isFinite(availableAt)) result.push({ availableAt, feature: {
+          type: 'Feature', geometry: { type: 'Point', coordinates: [point.longitude, point.latitude] },
+          properties: {},
+        } })
+      }
+    }
+    return result
+  }, [heatmapEnabled, replayData, detectionData])
+
+  useEffect(() => {
+    if (!mapReady || styleLoading || !map.current) return
+    const instance = map.current
+    const sourceId = 'anomaly-heatmap-source'
+    const layerId = 'anomaly-heatmap'
+    if (!heatmapEnabled) {
+      if (instance.getLayer(layerId)) instance.removeLayer(layerId)
+      if (instance.getSource(sourceId)) instance.removeSource(sourceId)
+      return
+    }
+    const data: FeatureCollection<Point> = {
+      type: 'FeatureCollection',
+      features: heatmapPoints.filter(p => p.availableAt <= clock.timestamp).map(p => p.feature),
+    }
+    const source = instance.getSource(sourceId) as maplibregl.GeoJSONSource | undefined
+    if (source) source.setData(data)
+    else instance.addSource(sourceId, { type: 'geojson', data })
+    if (!instance.getLayer(layerId)) {
+      instance.addLayer({
+        id: layerId, type: 'heatmap', source: sourceId,
+        paint: {
+          'heatmap-weight': 1,
+          'heatmap-intensity': 1,
+          'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 5, 18, 12, 40, 18, 65],
+          'heatmap-opacity': 0.8,
+          'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'],
+            0, 'rgba(0,0,255,0)', 0.15, '#2563eb', 0.4, '#22d3ee',
+            0.65, '#fde047', 0.85, '#f97316', 1, '#dc2626'],
+        },
+      }, instance.getLayer('replay-trajectory-lines') ? 'replay-trajectory-lines' : undefined)
+    }
+  }, [mapReady, heatmapEnabled, heatmapPoints, clock.timestamp, styleRevision, styleLoading])
 
   // ==========================================
   // 6. UPDATE VESSELS AND POPUPS
@@ -459,6 +563,7 @@ function ReplayDashboard({ mode, onModeChange }: {
         element.addEventListener('click', event => {
           event.stopPropagation()
           setFollowing(false)
+          setTrafficOpen(false)
           setSelectedVesselId(vessel.vessel_id)
         })
 
@@ -540,6 +645,31 @@ function ReplayDashboard({ mode, onModeChange }: {
         }}
       />
 
+      <div className={`sg-ui sg-${basemap}`}>
+      <style>{`
+        .sg-ui { color-scheme: dark; }
+        .sg-light { color-scheme: light; }
+        .sg-light [style*="background: rgb(15, 23, 42)"],
+        .sg-light [style*="background-color: rgb(15, 23, 42)"] { background: #ffffff !important; }
+        .sg-light [style*="background: rgb(30, 41, 59)"],
+        .sg-light [style*="background-color: rgb(30, 41, 59)"] { background: #f1f5f9 !important; }
+        .sg-light [style*="color: rgb(255, 255, 255)"],
+        .sg-light [style*="color: rgb(226, 232, 240)"],
+        .sg-light [style*="color: rgb(203, 213, 225)"],
+        .sg-light [style*="color: rgb(148, 163, 184)"] { color: #334155 !important; }
+        .sg-light [style*="color: rgb(56, 189, 248)"] { color: #0369a1 !important; }
+        .sg-light [style*="border:"][style*="rgb(51, 65, 85)"],
+        .sg-light [style*="border:"][style*="rgb(71, 85, 105)"] { border-color: #cbd5e1 !important; }
+        .sg-light button, .sg-light input:not([type="range"]), .sg-light select { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+        .sg-light button[style*="background: rgb(2, 132, 199)"],
+        .sg-light button[style*="background: rgb(3, 105, 161)"],
+        .sg-light button[style*="background: rgb(7, 89, 133)"] { color: white !important; }
+        .sg-light .recharts-cartesian-axis-tick-value { fill: #475569; }
+        .sg-light .recharts-cartesian-grid line { stroke: #cbd5e1; }
+        .sg-satellite > div[style*="position: fixed"] { background: rgba(15,23,42,.90) !important; backdrop-filter: blur(8px); }
+        .sg-replay button { padding: 4px 12px !important; font-size: 12px; line-height: 1.2; min-height: 26px; }
+        .sg-replay input[type="range"] { display: block; height: 14px; margin: 4px 0 0 !important; }
+      `}</style>
       {/* SeaGuard header */}
 
       <div
@@ -593,6 +723,18 @@ function ReplayDashboard({ mode, onModeChange }: {
           </select>
         </label>
 
+        <label style={{ display: 'block', fontSize: 12, color: '#94a3b8', marginTop: 12 }}>
+          MAP STYLE
+          <select value={basemap} disabled={!mapReady || styleLoading}
+            onChange={event => changeBasemap(event.target.value as Basemap)}
+            style={{ display: 'block', width: '100%', marginTop: 6, padding: 8,
+              background: '#1e293b', color: '#ffffff', border: '1px solid #475569', borderRadius: 6 }}>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="satellite">Satellite</option>
+          </select>
+        </label>
+
         <p>
           Active vessels:{' '}
           <strong style={{ color: '#38bdf8' }}>
@@ -631,6 +773,39 @@ function ReplayDashboard({ mode, onModeChange }: {
         visibleCount={visibleStates.length}
         totalCount={activeVessels}
       />
+      <button
+        type="button"
+        aria-pressed={heatmapEnabled}
+        disabled={!mapReady || !detectionData}
+        onClick={() => setHeatmapEnabled(value => !value)}
+        style={{ width: '100%', marginTop: 12, padding: 9,
+          background: heatmapEnabled ? '#0369a1' : '#1e293b',
+          color: '#fff', border: '1px solid #475569', borderRadius: 6 }}
+      >
+        Anomaly Heatmap: {heatmapEnabled ? 'ON' : 'OFF'}
+      </button>
+      {heatmapEnabled && (
+        <div style={{ marginTop: 8, fontSize: 11, color: '#cbd5e1' }}>
+          <div style={{ height: 7, borderRadius: 4, background: 'linear-gradient(to right, #2563eb, #22d3ee, #fde047, #dc2626)' }} />
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Low density</span><span>High density</span></div>
+          All vessels · cumulative detected observations
+        </div>
+      )}
+      <button
+        type="button"
+        aria-pressed={trafficOpen}
+        disabled={!replayData}
+        onClick={() => {
+          setTrafficOpen(value => !value)
+          setFollowing(false)
+          setSelectedVesselId(null)
+        }}
+        style={{ width: '100%', marginTop: 8, padding: 9,
+          background: trafficOpen ? '#0369a1' : '#1e293b',
+          color: '#ffffff', border: '1px solid #475569', borderRadius: 6 }}
+      >
+        Traffic Analytics: {trafficOpen ? 'ON' : 'OFF'}
+      </button>
       {/* Map legend */}
 
       <div
@@ -694,7 +869,15 @@ function ReplayDashboard({ mode, onModeChange }: {
 
       </div>
 
-      {selectedVesselId && replayData ? (
+      {trafficOpen && replayData ? (
+        <TrafficPanel
+          replayData={replayData}
+          detectionData={detectionData}
+          timestamp={clock.timestamp}
+          light={basemap === 'light'}
+          onClose={() => setTrafficOpen(false)}
+        />
+      ) : selectedVesselId && replayData ? (
         <VesselPanel
           key={selectedVesselId}
           vesselId={selectedVesselId}
@@ -717,17 +900,19 @@ function ReplayDashboard({ mode, onModeChange }: {
 
       {/* Replay controller */}
 
-      <div
+      <div className="sg-replay"
         style={{
           position: 'fixed',
-          bottom: 35,
+          bottom: 10,
           left: '50%',
           transform: 'translateX(-50%)',
-          width: 'min(750px, 85vw)',
+          width: 'min(650px, 85vw)',
+          boxSizing: 'border-box',
+          fontSize: 12,
           background: '#0f172a',
           border: '1px solid #334155',
-          borderRadius: 16,
-          padding: 20,
+          borderRadius: 10,
+          padding: '8px 12px',
           color: '#ffffff',
           zIndex: 10,
           boxShadow: '0 8px 30px #00000066',
@@ -764,7 +949,7 @@ function ReplayDashboard({ mode, onModeChange }: {
           disabled={!replayData || !mapReady || !detectionData}
           style={{
             width: '100%',
-            marginTop: 20,
+            marginTop: 4,
             accentColor: '#38bdf8',
           }}
         />
@@ -786,8 +971,8 @@ function ReplayDashboard({ mode, onModeChange }: {
             display: 'flex',
             justifyContent: 'center',
             alignItems: 'center',
-            gap: 12,
-            marginTop: 20,
+            gap: 6,
+            marginTop: 4,
             flexWrap: 'wrap',
           }}
         >
@@ -805,7 +990,7 @@ function ReplayDashboard({ mode, onModeChange }: {
             style={{
               background: '#0284c7',
               color: '#ffffff',
-              padding: '10px 24px',
+              padding: '4px 16px',
             }}
           >
             {clock.playing
@@ -829,6 +1014,7 @@ function ReplayDashboard({ mode, onModeChange }: {
             </button>
           ))}
         </div>
+      </div>
       </div>
     </>
   )
