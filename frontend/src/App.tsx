@@ -21,6 +21,10 @@ import type { DetectionData } from './detectionEngine'
 
 import AlertPanel from './AlertPanel'
 import TrafficPanel from './TrafficPanel'
+import CollisionPanel from './CollisionPanel'
+import { getActiveCollisions } from './collisionEngine'
+import type { CollisionData, CollisionAlert } from './collisionEngine'
+import { updateCollisionLayers, removeCollisionLayers } from './collisionMap'
 import VesselPanel from './VesselPanel'
 import VesselFilterPanel from './VesselFilterPanel'
 import { filterVessels, DEFAULT_FILTERS } from './vesselFilters'
@@ -40,6 +44,7 @@ const BASEMAPS: Record<Basemap, string | maplibregl.StyleSpecification> = {
   light: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
   satellite: {
     version: 8,
+    glyphs: 'https://basemaps.cartocdn.com/fonts/{fontstack}/{range}.pbf',
     sources: { imagery: { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19, attribution: 'Imagery © Esri and its contributors' } },
     layers: [{ id: 'imagery', type: 'raster', source: 'imagery' }],
   },
@@ -78,6 +83,9 @@ function ReplayDashboard({ mode, onModeChange }: {
   const [selectedVesselId, setSelectedVesselId] = useState<string | null>(null)
 
   const [trafficOpen, setTrafficOpen] = useState(false)
+  const [collisionOpen, setCollisionOpen] = useState(false)
+  const [collisionData, setCollisionData] = useState<CollisionData | null>(null)
+  const [collisionError, setCollisionError] = useState('')
   const [following, setFollowing] = useState(false)
   const [basemap, setBasemap] = useState<Basemap>('dark')
   const [styleRevision, setStyleRevision] = useState(0)
@@ -118,12 +126,35 @@ function ReplayDashboard({ mode, onModeChange }: {
     [detectionData, clock.timestamp]
   )
 
+  const activeCollisions = useMemo(
+    () => getActiveCollisions(collisionData, clock.timestamp),
+    [collisionData, clock.timestamp]
+  )
+
+  function handleSelectCollision(alert: CollisionAlert) {
+    if (!map.current || !mapReady) return
+    clock.pause()
+    setFollowing(false)
+    setFilters({ ...DEFAULT_FILTERS })
+    const bounds = new maplibregl.LngLatBounds()
+    for (const point of [alert.position_a, alert.position_b,
+      alert.predicted_position_a, alert.predicted_position_b]) {
+      bounds.extend(point)
+    }
+    map.current.fitBounds(bounds, {
+      padding: { top: 100, bottom: 140, left: 330, right: 440 },
+      maxZoom: 15,
+      duration: 900,
+    })
+  }
+
   function handleSelectAlert(alert: MaritimeAlert) {
     if (!map.current || !mapReady || !replayData) return
     clock.pause()
     setFilters({ ...DEFAULT_FILTERS })
     setFollowing(false)
     setTrafficOpen(false)
+    setCollisionOpen(false)
     setSelectedVesselId(alert.vesselId)
 
     const marker = markers.current.get(alert.vesselId)
@@ -269,6 +300,26 @@ function ReplayDashboard({ mode, onModeChange }: {
 
     void loadDetections()
 
+    return () => controller.abort()
+  }, [endpoint, replayData])
+
+  useEffect(() => {
+    if (!replayData) return
+    const controller = new AbortController()
+    async function loadCollisions() {
+      try {
+        const response = await fetch(
+          `http://localhost:8000/api/${endpoint}/collisions`,
+          { signal: controller.signal }
+        )
+        if (!response.ok) throw new Error(`Collision HTTP ${response.status}`)
+        const data: CollisionData = await response.json()
+        if (!controller.signal.aborted) setCollisionData(data)
+      } catch (error) {
+        if (!controller.signal.aborted) setCollisionError(String(error))
+      }
+    }
+    void loadCollisions()
     return () => controller.abort()
   }, [endpoint, replayData])
 
@@ -488,6 +539,15 @@ function ReplayDashboard({ mode, onModeChange }: {
     }
   }, [mapReady, heatmapEnabled, heatmapPoints, clock.timestamp, styleRevision, styleLoading])
 
+  useEffect(() => {
+    if (!mapReady || styleLoading || !map.current) return
+    if (collisionOpen && collisionData) {
+      updateCollisionLayers(map.current, activeCollisions)
+    } else {
+      removeCollisionLayers(map.current)
+    }
+  }, [mapReady, styleLoading, styleRevision, collisionOpen, collisionData, activeCollisions])
+
   // ==========================================
   // 6. UPDATE VESSELS AND POPUPS
   // ==========================================
@@ -564,6 +624,7 @@ function ReplayDashboard({ mode, onModeChange }: {
           event.stopPropagation()
           setFollowing(false)
           setTrafficOpen(false)
+          setCollisionOpen(false)
           setSelectedVesselId(vessel.vessel_id)
         })
 
@@ -797,6 +858,7 @@ function ReplayDashboard({ mode, onModeChange }: {
         disabled={!replayData}
         onClick={() => {
           setTrafficOpen(value => !value)
+          setCollisionOpen(false)
           setFollowing(false)
           setSelectedVesselId(null)
         }}
@@ -806,6 +868,28 @@ function ReplayDashboard({ mode, onModeChange }: {
       >
         Traffic Analytics: {trafficOpen ? 'ON' : 'OFF'}
       </button>
+      <button
+        type="button"
+        aria-pressed={collisionOpen}
+        disabled={!collisionData || !mapReady || styleLoading}
+        onClick={() => {
+          setCollisionOpen(value => !value)
+          setTrafficOpen(false)
+          setFollowing(false)
+          setSelectedVesselId(null)
+          setFilters({ ...DEFAULT_FILTERS })
+        }}
+        style={{ width: '100%', marginTop: 8, padding: 9,
+          background: collisionOpen ? '#0369a1' : '#1e293b',
+          color: '#ffffff', border: '1px solid #475569', borderRadius: 6 }}
+      >
+        Collision Risks: {collisionData ? activeCollisions.length : '…'}
+        {collisionOpen ? ' · ON' : ' · OFF'}
+      </button>
+      {collisionError && <p style={{ color: '#ef4444', fontSize: 12 }}>{collisionError}</p>}
+      {collisionOpen && <p style={{ fontSize: 11, color: '#94a3b8' }}>
+        Dashed paths: predicted motion · All vessels · Illustrative risk zones
+      </p>}
       {/* Map legend */}
 
       <div
@@ -869,7 +953,14 @@ function ReplayDashboard({ mode, onModeChange }: {
 
       </div>
 
-      {trafficOpen && replayData ? (
+      {collisionOpen && collisionData ? (
+        <CollisionPanel
+          alerts={activeCollisions}
+          light={basemap === 'light'}
+          onClose={() => setCollisionOpen(false)}
+          onSelectAlert={handleSelectCollision}
+        />
+      ) : trafficOpen && replayData ? (
         <TrafficPanel
           replayData={replayData}
           detectionData={detectionData}

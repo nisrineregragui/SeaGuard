@@ -10,6 +10,8 @@ from backend.replay_service import (
 from backend.replay_detection_service import load_replay_detection
 from backend.simulation_service import load_simulation
 
+from backend.collision_service import load_collision_results
+
 app = FastAPI(
     title="SeaGuard API",
     description="Intelligent Maritime Surveillance Platform",
@@ -311,3 +313,12 @@ def get_simulation_detections():
         "physical_results": physical_results,
         "ai_windows": ai_windows,
     }
+
+@app.get("/api/simulation/collisions")
+def get_simulation_collisions():
+    return load_collision_results("simulation")
+
+
+@app.get("/api/replay/collisions")
+def get_replay_collisions():
+    return load_collision_results("historical")
