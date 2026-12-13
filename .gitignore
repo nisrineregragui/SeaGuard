@@ -5,3 +5,9 @@ __pycache__/
 .vscode/
 .pytest_cache/
 models/*.pt
+# Frontend
+node_modules/
+dist/
+
+# Local datasets and geographic data
+data/
