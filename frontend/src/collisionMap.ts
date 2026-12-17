@@ -100,7 +100,7 @@ export function buildCollisionGeoJSON(
       type: "Feature",
       geometry: {
         type: "LineString",
-        coordinates: [
+        coordinates: alert.path_a ?? [
           alert.position_a,
           alert.predicted_position_a,
         ],
@@ -118,7 +118,7 @@ export function buildCollisionGeoJSON(
       type: "Feature",
       geometry: {
         type: "LineString",
-        coordinates: [
+        coordinates: alert.path_b ?? [
           alert.position_b,
           alert.predicted_position_b,
         ],

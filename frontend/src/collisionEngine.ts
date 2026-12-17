@@ -4,6 +4,15 @@ export type CollisionRiskLevel =
   | "warning";
 
 export interface CollisionAlert {
+  review?: {
+    closing:number; entry:number|null; margin:number|null; required:(number|null)[];
+    stage:number; labels:string[]; flags:string[]; time:number;
+  };
+  method?: string;
+  learned?: {method:string; distance:number; minutes:number};
+  physical?: {distance:number; minutes:number|null; level:string} | null;
+  path_a?: [number,number][];
+  path_b?: [number,number][];
   pair_id: string;
   vessel_a: string;
   vessel_b: string;

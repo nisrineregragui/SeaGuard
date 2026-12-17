@@ -9,6 +9,10 @@ REPLAY_PATH = (
     / "Downloads/navisight-reference/data/processed"
     / "year=2019/month=12/vessel_bucket=98/shard_98.parquet"
 )
+_local = Path(__file__).resolve().parents[1] / "data" / "shard_98.parquet"
+if _local.is_file():
+    REPLAY_PATH = _local
+
 
 REPLAY_START = int(
     pd.Timestamp("2019-12-10 04:00:00", tz="UTC").timestamp()

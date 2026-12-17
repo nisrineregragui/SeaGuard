@@ -1,3 +1,5 @@
+import Operations from './Operations'
+import Forecast from './ForecastPanel'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
@@ -50,10 +52,10 @@ const BASEMAPS: Record<Basemap, string | maplibregl.StyleSpecification> = {
   },
 }
 
-type ReplayMode = 'historical' | 'simulation'
+type ReplayMode = 'historical' | 'simulation' | 'live' | 'demo'
 
 function App() {
-  const [mode, setMode] = useState<ReplayMode>('simulation')
+  const [mode, setMode] = useState<ReplayMode>(window.location.hash === '#live' ? 'live' : window.location.hash === '#demo' ? 'demo' : 'simulation')
 
   return (
     <ReplayDashboard key={mode} mode={mode} onModeChange={setMode} />
@@ -64,6 +66,9 @@ function ReplayDashboard({ mode, onModeChange }: {
   mode: ReplayMode
   onModeChange: (mode: ReplayMode) => void
 }) {
+  const streaming = mode === 'live' || mode === 'demo'
+  const [streamStatus, setStreamStatus] = useState('Connecting…')
+  const [coverage, setCoverage] = useState('')
   const endpoint = mode === 'simulation' ? 'simulation' : 'replay' 
   const mapContainer = useRef<HTMLDivElement>(null)
   const map = useRef<maplibregl.Map | null>(null)
@@ -102,10 +107,65 @@ function ReplayDashboard({ mode, onModeChange }: {
 
   const [filters, setFilters] = useState<VesselFilters>({ ...DEFAULT_FILTERS })
 
-  const clock = useReplayClock(
+  const playback = useReplayClock(
     replayData?.start_timestamp ?? START,
     replayData?.end_timestamp ?? END
   )
+  const clock = streaming
+    ? { ...playback, timestamp: replayData?.end_timestamp ?? 0 }
+    : playback
+
+  useEffect(() => {
+    if (!streaming) return
+    let stopped = false
+    let timer = 0
+    let socket: WebSocket
+    function connect() {
+      socket = new WebSocket(`ws://${window.location.hostname}:8000/api/stream/${mode}`)
+      socket.onmessage = event => {
+        if (stopped) return
+        const data = JSON.parse(event.data)
+        setStreamStatus(data.status)
+        if (!data.replay) {
+          setReplayData(null)
+          setDetectionData(null)
+          setCollisionData(null)
+          setCoverage('')
+          return
+        }
+        setReplayData(data.replay)
+        setDetectionData(data.detections)
+        setCollisionData(data.collisions)
+        const stats = data.stats
+        const labels: Record<string,string> = {
+          collecting: 'collecting 30 min', type: 'awaiting supported type',
+          weather: 'missing weather', geography: 'outside reference',
+          quality: 'low quality', error: 'processing error',
+        }
+        const summary = Object.entries(labels).filter(([k]) => stats[k])
+          .map(([k,v]) => stats[k] + ' ' + v)
+        if (data.weather === false) summary.push('weather unavailable')
+        setCoverage(['AI ' + data.detections.total_windows + '/' + data.replay.total_vessels,
+          ...summary].join(' · '))
+      }
+      socket.onclose = event => {
+        if (stopped || event.code === 1000) return
+        setStreamStatus('Backend offline · retrying')
+        setCoverage('')
+        setReplayData(null)
+        setDetectionData(null)
+        setCollisionData(null)
+        timer = window.setTimeout(connect, 4000)
+      }
+    }
+    connect()
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+      socket.close()
+    }
+  }, [streaming, mode])
+
 
   const allStates = useMemo(
     () => replayData ? getVesselStates(replayData.trajectories, clock.timestamp) : [],
@@ -131,6 +191,7 @@ function ReplayDashboard({ mode, onModeChange }: {
     [collisionData, clock.timestamp]
   )
 
+  const mlRisks = activeCollisions.filter(a => a.learned)
   function handleSelectCollision(alert: CollisionAlert) {
     if (!map.current || !mapReady) return
     clock.pause()
@@ -234,12 +295,13 @@ function ReplayDashboard({ mode, onModeChange }: {
   // ==========================================
 
   useEffect(() => {
+    if (streaming) return
     const controller = new AbortController()
 
     async function loadReplay() {
       try {
         const response = await fetch(
-          `http://localhost:8000/api/${endpoint}`,
+          `http://${window.location.hostname}:8000/api/${endpoint}`,
           { signal: controller.signal }
         )
 
@@ -262,13 +324,14 @@ function ReplayDashboard({ mode, onModeChange }: {
     void loadReplay()
 
     return () => controller.abort()
-  }, [endpoint])
+  }, [streaming, endpoint])
 
   // ==========================================
   // 3. LOAD HYBRID DETECTION RESULTS
   // ==========================================
 
   useEffect(() => {
+    if (streaming) return
     const controller = new AbortController()
 
     if (!replayData) return
@@ -276,7 +339,7 @@ function ReplayDashboard({ mode, onModeChange }: {
     async function loadDetections() {
       try {
         const response = await fetch(
-          `http://localhost:8000/api/${endpoint}/detections`,
+          `http://${window.location.hostname}:8000/api/${endpoint}/detections`,
           { signal: controller.signal }
         )
 
@@ -301,15 +364,16 @@ function ReplayDashboard({ mode, onModeChange }: {
     void loadDetections()
 
     return () => controller.abort()
-  }, [endpoint, replayData])
+  }, [streaming, endpoint, replayData])
 
   useEffect(() => {
     if (!replayData) return
+    if (streaming) return
     const controller = new AbortController()
     async function loadCollisions() {
       try {
         const response = await fetch(
-          `http://localhost:8000/api/${endpoint}/collisions`,
+          `http://${window.location.hostname}:8000/api/${endpoint}/collisions`,
           { signal: controller.signal }
         )
         if (!response.ok) throw new Error(`Collision HTTP ${response.status}`)
@@ -321,14 +385,14 @@ function ReplayDashboard({ mode, onModeChange }: {
     }
     void loadCollisions()
     return () => controller.abort()
-  }, [endpoint, replayData])
+  }, [streaming, endpoint, replayData])
 
   // ==========================================
   // 4. FIT MAP TO REPLAY AREA
   // ==========================================
 
   useEffect(() => {
-    if (!mapReady || !map.current || !replayData) return
+    if (streaming || !mapReady || !map.current || !replayData) return
 
     const bounds = new maplibregl.LngLatBounds()
 
@@ -348,7 +412,7 @@ function ReplayDashboard({ mode, onModeChange }: {
         duration: 1500,
       })
     }
-  }, [mapReady, replayData])
+  }, [streaming, mapReady, replayData])
 
   // ==========================================
   // 5. DYNAMIC COLORED TRAJECTORIES
@@ -553,7 +617,7 @@ function ReplayDashboard({ mode, onModeChange }: {
   // ==========================================
 
   useEffect(() => {
-    if (!mapReady || !map.current || !replayData) return
+    if (!mapReady || !map.current) return
 
     const states = visibleStates
 
@@ -764,6 +828,9 @@ function ReplayDashboard({ mode, onModeChange }: {
         <small style={{ color: '#94a3b8' }}>
           Maritime Surveillance Platform
         </small>
+        <Operations chart={map} ready={mapReady && !styleLoading} revision={styleRevision}
+          mode={mode} now={clock.timestamp} vessels={allStates} alerts={alerts}
+          risks={activeCollisions} data={replayData} detection={detectionData} status={streamStatus} />
 
         <hr style={{
           border: '1px solid #334155',
@@ -781,6 +848,8 @@ function ReplayDashboard({ mode, onModeChange }: {
           >
             <option value="historical">Historical Replay</option>
             <option value="simulation">AIS Simulation</option>
+            <option value="live">Live AIS · Piraeus</option>
+            <option value="demo">Stream demo · recorded AIS</option>
           </select>
         </label>
 
@@ -819,7 +888,7 @@ function ReplayDashboard({ mode, onModeChange }: {
               ? '#22c55e'
               : '#eab308',
           }}>
-            {detectionData ? 'READY' : 'LOADING'}
+            {streaming ? (coverage.split(' · ')[0] || 'WAITING') : detectionData ? 'READY' : 'LOADING'}
           </span>
         </p>
 
@@ -828,6 +897,31 @@ function ReplayDashboard({ mode, onModeChange }: {
             {error}
           </p>
         )}
+      {streaming && <button type="button" onClick={() => {
+        setTrafficOpen(false)
+        setSelectedVesselId(null)
+        setCollisionOpen(true)
+        if (mlRisks.length) handleSelectCollision(mlRisks[0])
+      }} style={{width:'100%',fontSize:12,background:mlRisks.length?'#9f321f':'#1e293b',
+        border:'1px solid #64748b',borderRadius:6,color:'white',padding:8,marginBottom:10}}>
+        ML close approaches · {mlRisks.length} ↗
+        {mlRisks.length>0 && <div>{mlRisks[0].learned!.distance.toFixed(2)} NM in {Math.round(mlRisks[0].learned!.minutes*60)} s</div>}
+      </button>}
+      {streaming && <button type="button" onClick={()=>{
+        setTrafficOpen(false)
+        setSelectedVesselId(null)
+        setCollisionOpen(true)
+      }} style={{width:'100%',background:'#172536',color:'#e2e8f0',border:'1px solid #475569',
+        padding:8,borderRadius:6,marginBottom:10,fontSize:12}}>
+        Collision risks · {activeCollisions.length} ↗
+        <div style={{display:'flex',justifyContent:'space-around',marginTop:6}}>
+          {[3,5,15,30].map(n=><span key={n}>{n}m<br/><b>{activeCollisions.filter(a=>a.review?.stage===n).length}</b></span>)}
+        </div>
+      </button>}
+      {streaming && <Forecast chart={map} ready={mapReady && !styleLoading}
+        revision={styleRevision} vessels={visibleStates} live={mode === 'live'}
+        timestamp={replayData?.end_timestamp ?? 0} status={streamStatus}
+        selected={selectedVesselId} filterKey={JSON.stringify(filters)} />}
       <VesselFilterPanel
         filters={filters}
         onChange={setFilters}
@@ -1009,6 +1103,17 @@ function ReplayDashboard({ mode, onModeChange }: {
           boxShadow: '0 8px 30px #00000066',
         }}
       >
+        {streaming ? <section aria-live="polite" style={{lineHeight:1.7}}>
+          <strong style={{color:mode === 'live' ? '#5eead4' : '#7dd3fc'}}>
+            {mode === 'live' ? 'LIVE · PIRAEUS' : 'STREAM DEMO'}
+          </strong>
+          <span style={{marginLeft:12}}>{streamStatus}</span>
+          {replayData && <time style={{float:'right'}}>
+            {new Date(clock.timestamp*1000).toISOString().slice(0,19).replace('T',' ')} UTC
+          </time>}
+          <div style={{color:'#cbd5e1'}}>{coverage}</div>
+          {mode === 'live' && <div style={{color:'#fbbf24'}}>Experimental estimates · Weather by <a style={{color:'inherit'}} href="https://open-meteo.com/">Open-Meteo</a></div>}
+        </section> : <>
         <div
           style={{
             display: 'flex',
@@ -1105,6 +1210,7 @@ function ReplayDashboard({ mode, onModeChange }: {
             </button>
           ))}
         </div>
+        </>}
       </div>
       </div>
     </>

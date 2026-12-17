@@ -7,6 +7,8 @@ export interface ReplayPoint {
 }
 
 export interface ReplayTrajectory {
+  longPaths?: Record<string,[number,number][]>
+  forecast?: [number,number][]
   vessel_id: string
   trip_id: string
   points: ReplayPoint[]
@@ -26,6 +28,8 @@ export interface ReplayData {
 export interface VesselState extends ReplayPoint {
   vessel_id: string
   trip_id: string
+  longPaths?: Record<string,[number,number][]>
+  forecast?: [number,number][]
   interpolated: boolean
 }
 
@@ -61,6 +65,8 @@ export function getVesselStates(
 
     let state: VesselState = {
       ...previous,
+      longPaths: trajectory.longPaths,
+      forecast: trajectory.forecast,
       vessel_id: trajectory.vessel_id,
       trip_id: trajectory.trip_id,
       interpolated: false,

@@ -15,6 +15,10 @@ DATA_PATH = (
     / "vessel_bucket=99"
     / "shard_99.parquet"
 )
+_local = Path(__file__).resolve().parents[1] / "data" / "shard_99.parquet"
+if _local.is_file():
+    DATA_PATH = _local
+
 
 
 @lru_cache(maxsize=1)

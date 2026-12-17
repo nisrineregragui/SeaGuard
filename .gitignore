@@ -1,13 +1,80 @@
+# Environnements virtuels Python
 .venv/
+venv/
+env/
+
+# Cache Python
 __pycache__/
-*.pyc
-.env
-.vscode/
+*.py[cod]
 .pytest_cache/
-models/*.pt
-# Frontend
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets et clés API
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+ops/private*
+
+# Frontend React / Vite
 node_modules/
 dist/
+.vite/
+*.tsbuildinfo
 
-# Local datasets and geographic data
+# IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# Données volumineuses
 data/
+*.parquet
+*.csv
+*.feather
+
+# Modèles entraînés
+*.pt
+*.pth
+*.pkl
+*.joblib
+*.npz
+*.onnx
+
+# MLflow
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Bases de données
+*.db
+*.sqlite
+*.sqlite3
+
+# Docker et infrastructure
+postgres_data/
+kafka_data/
+redis_data/
+minio_data/
+grafana_data/
+spark-warehouse/
+checkpoints/
+
+# Logs
+*.log
+logs/
+
+# Fichiers temporaires
+*.tmp
+*.bak
+*.zip
+.DS_Store
+Thumbs.db
+# Poids nécessaires à SeaGuard
+!/models/best_model.pt
+!/models/trajectory.npz
+!/models/horizon_*.npz

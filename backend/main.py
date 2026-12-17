@@ -1,3 +1,6 @@
+from backend.stream import router as stream_router
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.data_service import load_ais_data
@@ -20,7 +23,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
@@ -322,3 +325,11 @@ def get_simulation_collisions():
 @app.get("/api/replay/collisions")
 def get_replay_collisions():
     return load_collision_results("historical")
+
+
+app.include_router(stream_router)
+
+dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+if dist.is_dir():
+    app.mount("/dashboard", StaticFiles(directory=dist, html=True), name="dashboard")
+

@@ -90,6 +90,9 @@ export default function VesselFilterPanel({
           <option value="cargo">Cargo</option>
           <option value="tanker">Tanker</option>
           <option value="passenger">Passenger</option>
+          <option value="tug">Tug</option>
+          <option value="high speed">High speed</option>
+          <option value="other">Other</option>
           <option value="unknown">Unknown</option>
         </select>
       </label>

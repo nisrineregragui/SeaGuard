@@ -13,6 +13,7 @@ export interface AIWindow {
   start_timestamp: number
   end_timestamp: number
   available_at: number
+  live_until?: number
   ai_score: number
   ai_anomaly: boolean
   dominant_feature: string
@@ -48,7 +49,7 @@ export function getPointDetection(
       window.vessel_id === vesselId &&
       window.trip_id === tripId &&
       window.start_timestamp <= pointTimestamp &&
-      window.end_timestamp >= pointTimestamp &&
+      (window.live_until ?? window.end_timestamp) >= pointTimestamp &&
       window.available_at <= replayTimestamp
   )
 

@@ -59,7 +59,7 @@ export default function CollisionPanel({
           </h3>
 
           <small style={{ color: mutedColor }}>
-            CPA / TCPA Monitoring
+            Closest approach · CPA / TCPA
           </small>
         </div>
 
@@ -209,6 +209,22 @@ export default function CollisionPanel({
             }}
           >
             {alert.vessel_a} ↔ {alert.vessel_b}
+            {alert.review && <div style={{fontSize:12,fontWeight:400,lineHeight:1.6,marginTop:6}}>
+              <strong>Encounter window ≤ {alert.review.stage} min · {alert.review.labels.join(' / ')}</strong>
+              <div>{alert.speed_a.toFixed(1)} / {alert.speed_b.toFixed(1)} kn · {alert.review.closing>=0 ? 'Closing' : 'Separating'} at {Math.abs(alert.review.closing).toFixed(1)} kn</div>
+              <div>Constant course · 0.5 NM entry {alert.review.entry==null ? 'not projected within 30 min' : alert.review.entry===0 ? 'already inside' : 'in '+alert.review.entry.toFixed(1)+' min'}</div>
+              <div>Response profile A / B · {alert.review.required.map(n=>n==null?'unknown':n.toFixed(1)+' min').join(' / ')}</div>
+              {alert.review.margin!=null && <div>Profile margin · {alert.review.margin.toFixed(1)} min</div>}
+              {alert.review.flags.map(flag=><div key={flag} style={{color:light?'#92400e':'#fbbf24'}}>{flag}</div>)}
+            </div>}
+            {alert.learned && <div style={{color:'#a78bfa',marginTop:6}}>
+              {alert.learned.method} · {alert.learned.distance.toFixed(2)} NM in {Math.round(alert.learned.minutes*60)} s
+            </div>}
+            {alert.physical && <div style={{fontWeight:400,marginTop:4}}>
+              Constant course · {alert.physical.level} · {alert.physical.distance.toFixed(2)} NM
+              {alert.physical.minutes != null && ' in '+alert.physical.minutes.toFixed(1)+' min'}
+            </div>}
+            <div style={{fontSize:11,fontWeight:400,marginTop:4}}>Shown below · {alert.method ?? 'Constant course'}</div>
           </div>
 
           <div
